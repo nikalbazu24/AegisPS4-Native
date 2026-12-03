@@ -4,19 +4,12 @@
 
 #include "aegis_platform_compat.h"
 #include "aegis_game_manifest.h"
+#include "aegis_vk_device.h"
 
 #include <android/native_window_jni.h>
 #include <jni.h>
 #include <stdint.h>
 #include <string.h>
-
-extern int aegis_vk_attach_window(ANativeWindow *window);
-extern void aegis_vk_detach_window(void);
-extern void aegis_vk_set_custom_driver(const char *path);
-extern int aegis_vk_present_solid_color(float r, float g, float b, float a);
-extern uint32_t aegis_vk_get_fps(void);
-extern uint64_t aegis_vk_get_frame_count(void);
-extern const char *aegis_vk_get_driver_name(void);
 
 extern void aegis_pad_update_sticks_buttons(
     uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry, uint8_t l2, uint8_t r2);
@@ -165,6 +158,34 @@ JNIEXPORT jstring JNICALL
 Java_com_aegisps4_nativeapp_runtime_AegisNativeBridge_nativeGetGpuDriverName(JNIEnv *env, jclass clazz) {
     (void)clazz;
     return (*env)->NewStringUTF(env, aegis_vk_get_driver_name());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_aegisps4_nativeapp_runtime_AegisNativeBridge_nativeGetShadersCompiled(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jint)aegis_gnm_get_shaders_compiled();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_aegisps4_nativeapp_runtime_AegisNativeBridge_nativeGetPipelinesCached(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jint)aegis_gnm_get_pipelines_cached();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_aegisps4_nativeapp_runtime_AegisNativeBridge_nativeGetDrawCalls(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jlong)aegis_gnm_get_draw_calls();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_aegisps4_nativeapp_runtime_AegisNativeBridge_nativeGetComputeDispatches(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jlong)aegis_gnm_get_compute_dispatches();
 }
 
 #endif // __ANDROID__

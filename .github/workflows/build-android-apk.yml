@@ -58,6 +58,13 @@ jobs:
           grep -q "main: Hello world! Waiting 2 seconds!" /tmp/e2e_out.txt
           grep -q "main: Done. Infinitely looping..." /tmp/e2e_out.txt
 
+      - name: Verify AMD GCN → SPIR-V Shader Recompiler & PM4 Command Processor (qemu-aarch64)
+        run: |
+          rm -rf /tmp/e2e_gnm_cache
+          qemu-aarch64 -cpu max -L /usr/aarch64-linux-gnu /tmp/e2e_rt/aegis-gnm-test /tmp/e2e_gnm_cache | tee /tmp/e2e_gnm.txt
+          grep -q "AEGIS GNM+SPIR-V ARM64 SELF-TEST PASSED!" /tmp/e2e_gnm.txt
+          ls -la /tmp/e2e_gnm_cache/*/*.gcnspv
+
   build-android-apk:
     name: Build Self-Contained On-Device Android APK (arm64-v8a)
     runs-on: ubuntu-24.04

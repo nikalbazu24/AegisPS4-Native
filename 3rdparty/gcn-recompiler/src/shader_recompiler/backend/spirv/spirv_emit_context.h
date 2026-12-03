@@ -482,20 +482,14 @@ public:
         Id guest_dwords{};
         std::array<BufferSpv, u32(PointerType::NumAlias)> aliases;
 
-        template <class Self>
-        auto& Alias(this Self& self, PointerType alias) {
-            return self.aliases[u32(alias)];
-        }
+        BufferSpv& Alias(PointerType alias) { return aliases[u32(alias)]; }
+        const BufferSpv& Alias(PointerType alias) const { return aliases[u32(alias)]; }
 
-        template <class Self>
-        auto& Offset(this Self& self, PointerSize size) {
-            return self.offsets[u32(size)];
-        }
+        Id& Offset(PointerSize size) { return offsets[u32(size)]; }
+        const Id& Offset(PointerSize size) const { return offsets[u32(size)]; }
 
-        template <class Self>
-        auto& Size(this Self& self, PointerSize size) {
-            return self.sizes[u32(size)];
-        }
+        Id& Size(PointerSize size) { return sizes[u32(size)]; }
+        const Id& Size(PointerSize size) const { return sizes[u32(size)]; }
     };
 
     Bindings& binding;

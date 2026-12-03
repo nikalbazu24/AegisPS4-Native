@@ -23,6 +23,15 @@
 #define CLOCK_UPTIME_RAW CLOCK_MONOTONIC
 #endif
 
+#ifdef __cplusplus
+#ifndef _Thread_local
+#define _Thread_local thread_local
+#endif
+extern "C" uint64_t clock_gettime_nsec_np(clockid_t clk_id);
+#else
+uint64_t clock_gettime_nsec_np(clockid_t clk_id);
+#endif
+
 // Avoid colliding with glibc's legacy int sigreturn(struct sigcontext *) declaration.
 #define sigreturn ps4_guest_sigreturn
 

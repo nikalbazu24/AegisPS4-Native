@@ -785,6 +785,11 @@ bool ConvertCapture(const std::vector<uint32_t>&, const gcn_msl_options&, const 
     err = "gcn_recompiler was built without SPIRV-Cross (GCN_BUILD_MSL=OFF)";
     return false;
 }
+
+bool MakeTessEvalPull(const std::string&, std::string&, std::string& err) {
+    err = "gcn_recompiler was built without SPIRV-Cross (GCN_BUILD_MSL=OFF)";
+    return false;
+}
 #endif
 
 } // namespace GcnMsl

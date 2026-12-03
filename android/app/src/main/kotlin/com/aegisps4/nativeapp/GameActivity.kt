@@ -84,12 +84,16 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
 
     private val telemetryTicker = object : Runnable {
         override fun run() {
-            val fps = if (AegisNativeBridge.ensureLoaded()) AegisNativeBridge.nativeGetFps() else 0
-            val frames = if (AegisNativeBridge.ensureLoaded()) AegisNativeBridge.nativeGetFrameCount() else 0L
-            val gpu = if (AegisNativeBridge.ensureLoaded()) AegisNativeBridge.nativeGetGpuDriverName() else "Vulkan"
+            val loaded = AegisNativeBridge.ensureLoaded()
+            val fps = if (loaded) AegisNativeBridge.nativeGetFps() else 0
+            val frames = if (loaded) AegisNativeBridge.nativeGetFrameCount() else 0L
+            val gpu = if (loaded) AegisNativeBridge.nativeGetGpuDriverName() else "Vulkan"
+            val shaders = if (loaded) AegisNativeBridge.nativeGetShadersCompiled() else 0
+            val pipelines = if (loaded) AegisNativeBridge.nativeGetPipelinesCached() else 0
+            val draws = if (loaded) AegisNativeBridge.nativeGetDrawCalls() else 0L
             val mem = HardwareProfiler.readLiveMemory(this@GameActivity)
 
-            hudView.text = "$gameTitle · $fps FPS · Frames $frames · RAM ${mem.usedMb}/${mem.totalMb} MB · $gpu"
+            hudView.text = "$gameTitle · $fps FPS · Frames $frames · SPIR-V $shaders · PSO $pipelines · Draws $draws · RAM ${mem.usedMb}/${mem.totalMb} MB · $gpu"
             companionPresentation?.updateTelemetry(
                 CompanionTelemetry(
                     fps = fps,
@@ -97,8 +101,8 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
                     totalRamMb = mem.totalMb,
                     lowMemory = mem.lowMemory,
                     presetLabel = presetLabel,
-                    sessionState = "RUNNING AOT",
-                    statusDetail = "$gpu · Native ARM64",
+                    sessionState = "RUNNING AOT · SPIR-V $shaders",
+                    statusDetail = "$gpu · PSO $pipelines · Draws $draws",
                 ),
             )
             mainHandler.postDelayed(this, 500L)

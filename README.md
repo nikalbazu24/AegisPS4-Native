@@ -18,15 +18,18 @@ A diferencia de un emulador JIT tradicional, AegisPS4-Native traduce el código 
 2. **`libaegis_as.so` + `libaegis_ld.so`** (GNU `gas` y `ld` compilados con Android NDK para `aarch64-linux-android31`):
    - Ensamblan en paralelo los chunks `.s` y enlazan `libps4_game.so` con `-shared -z relro -z now -z noexecstack` y **cero relocalizaciones de texto (`NO TEXTREL`)**, cumpliendo las políticas W^X de Android 12–16.
 3. **`libaegis_ps4_runtime.so`** (precompilado con Android NDK CMake):
-   - Kernel Orbis OS HLE + 3,807 símbolos shim exportados + cargador dinámico (`dlopen`) + backend **Vulkan (`VK_KHR_android_surface` + soporte de drivers Mesa Turnip)** + **AAudio** + **DualShock 4 / AYN Thor Dual-Screen**.
+   - Kernel Orbis OS HLE (`libkernel`, `libSceGnmDriver`, `libSceVideoOut`, `libSceAppContent`, `libScePlayGo`, `libSceNpTrophy`, `libSceJobManager`, `libSceJson2`, `libSceDiscMap`, `libScePngDec`, `libSceZlib`, `libSceUlt`, `libSceVoice`) + 3,807 símbolos shim exportados.
+   - **Motor Gráfico GNM Vulkan + AMD GCN → SPIR-V (`aegis_gnm_vulkan.cpp` + `gcn_recompiler`):** procesador de comandos Liverpool PM4 (gráficos DCB/CCB + compute MEC/ASC), compilación directa de shaders AMD GCN a **SPIR-V nativo** en ARM64 (sin SPIRV-Cross ni Metal), caché persistente en disco (`.gcnspv`), caché de pipelines/render targets Vulkan y presentación directa al swapchain (`VK_KHR_android_surface` + soporte de drivers **Mesa Turnip `.zip`**).
+   - **Audio & Video nativos:** **AAudio** de baja latencia con downmix 5.1/7.1 → estéreo (`libSceAudioOut`) y decodificación por hardware **Android `AMediaCodec` H.264/HEVC** (`libSceVideodec` / `libSceVideodec2`).
+   - **Parches shadPS4 `.xml` integrados:** importación y activación por juego (`TitleID`) aplicados directamente durante la recompilación AOT (`--patches` / `--patch`).
 
 ---
 
-## Verificación End-to-End Real (PS4 ELF → ARM64 `.so`)
+## Verificación End-to-End Real (PS4 ELF → ARM64 `.so` + AMD GCN → SPIR-V)
 
-El repositorio incluye el flujo verificado de punta a punta con `hello_world.elf` (4,968 funciones PS4, 172,093 instrucciones x86-64):
-- Recompilación + ensamblado + enlazado a `libps4_game.so` sin compilador C y sin `TEXTREL`.
-- Ejecución nativa del binario ARM64 en `libaegis_ps4_runtime.so` (verificado automáticamente en cada push mediante `qemu-aarch64 -cpu max` en GitHub Actions y empaquetado como **Self-Test Demo** dentro del propio APK).
+El repositorio incluye validación automática en cada push mediante `qemu-aarch64 -cpu max` en GitHub Actions:
+- **Recompilación CPU AOT (`hello_world.elf`):** 4,968 funciones PS4 / 172,093 instrucciones x86-64 → `libps4_game.so` ARM64 sin `TEXTREL` y ejecución nativa en `aegis-run`.
+- **Recompilación GPU GCN → SPIR-V (`aegis-gnm-test`):** stream PM4 Liverpool (`SET_SH_REG` + `DISPATCH_DIRECT` + `EVENT_WRITE_EOP`) compilando shader AMD GCN real a SPIR-V nativo en ARM64, escribiendo caché persistente `.gcnspv` y señalizando el fence EOP en memoria invitada.
 
 ---
 

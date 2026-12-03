@@ -51,4 +51,8 @@ object AegisNativeBridge {
     @JvmStatic external fun nativeGetFps(): Int
     @JvmStatic external fun nativeGetFrameCount(): Long
     @JvmStatic external fun nativeGetGpuDriverName(): String
+    @JvmStatic external fun nativeGetShadersCompiled(): Int
+    @JvmStatic external fun nativeGetPipelinesCached(): Int
+    @JvmStatic external fun nativeGetDrawCalls(): Long
+    @JvmStatic external fun nativeGetComputeDispatches(): Long
 }

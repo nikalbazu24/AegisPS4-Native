@@ -164,7 +164,12 @@ class OnDeviceBuilder(private val context: Context) {
         )
     }
 
-    suspend fun buildGameOnDevice(game: Ps4GameEntry, workers: Int): Boolean = withContext(Dispatchers.IO) {
+    suspend fun buildGameOnDevice(
+        game: Ps4GameEntry,
+        workers: Int,
+        patchFile: File? = null,
+        enabledPatches: List<String> = emptyList(),
+    ): Boolean = withContext(Dispatchers.IO) {
         val tc = inspectToolchain()
         if (!tc.isComplete) {
             val missing = buildList {
@@ -193,6 +198,9 @@ class OnDeviceBuilder(private val context: Context) {
         pushLog("Iniciando compilación AOT ARM64 on-device para ${game.title}")
         pushLog("Entrada: ${game.sourcePath.absolutePath}")
         pushLog("Salida:  ${game.buildDir.absolutePath}")
+        if (patchFile != null && enabledPatches.isNotEmpty()) {
+            pushLog("Parches XML: ${patchFile.name} (${enabledPatches.joinToString(", ")})")
+        }
         _buildState.value = BuildUiState(
             phase = BuildPhase.PREPARING,
             activeGameTitle = game.title,
@@ -201,18 +209,32 @@ class OnDeviceBuilder(private val context: Context) {
             logs = logs.toList(),
         )
 
-        val cmd = listOf(
-            tc.recompilerPath.absolutePath,
-            "build",
-            "--target", "android-arm64",
-            "-as", tc.assemblerPath.absolutePath,
-            "-ld", tc.linkerPath.absolutePath,
-            "-runtime-lib", tc.runtimePath.absolutePath,
-            "-json",
-            "-j", workers.coerceIn(1, 8).toString(),
-            "-o", game.buildDir.absolutePath,
-            game.sourcePath.absolutePath,
-        )
+        val cmd = buildList {
+            add(tc.recompilerPath.absolutePath)
+            add("build")
+            add("--target")
+            add("android-arm64")
+            add("-as")
+            add(tc.assemblerPath.absolutePath)
+            add("-ld")
+            add(tc.linkerPath.absolutePath)
+            add("-runtime-lib")
+            add(tc.runtimePath.absolutePath)
+            if (patchFile != null && patchFile.isFile && enabledPatches.isNotEmpty()) {
+                add("--patches")
+                add(patchFile.absolutePath)
+                for (patchName in enabledPatches) {
+                    add("--patch")
+                    add(patchName)
+                }
+            }
+            add("-json")
+            add("-j")
+            add(workers.coerceIn(1, 8).toString())
+            add("-o")
+            add(game.buildDir.absolutePath)
+            add(game.sourcePath.absolutePath)
+        }
 
         val process = try {
             ProcessBuilder(cmd)

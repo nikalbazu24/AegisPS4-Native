@@ -3,6 +3,7 @@
 package com.aegisps4.nativeapp
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,12 +23,16 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,9 +40,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -55,8 +62,10 @@ import androidx.compose.ui.unit.sp
 import com.aegisps4.nativeapp.builder.BuildPhase
 import com.aegisps4.nativeapp.builder.BuildUiState
 import com.aegisps4.nativeapp.builder.DeviceHardwareProfile
+import com.aegisps4.nativeapp.builder.GamePatchFile
 import com.aegisps4.nativeapp.builder.Ps4GameEntry
 import com.aegisps4.nativeapp.builder.ToolchainStatus
+import com.aegisps4.nativeapp.builder.VulkanDriverInfo
 import com.aegisps4.nativeapp.dualscreen.SecondaryDisplayInfo
 
 private val BgDark = Color(0xFF070B14)
@@ -65,6 +74,7 @@ private val AccentBlue = Color(0xFF38BDF8)
 private val AccentGreen = Color(0xFF34D399)
 private val AccentAmber = Color(0xFFFBBF24)
 private val AccentRed = Color(0xFFF87171)
+private val AccentViolet = Color(0xFFA78BFA)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,24 +82,50 @@ fun AegisNativeDashboard(
     hardware: DeviceHardwareProfile,
     toolchain: ToolchainStatus,
     secondaryDisplay: SecondaryDisplayInfo?,
+    drivers: List<VulkanDriverInfo>,
+    activeDriverId: String,
+    patchFiles: List<GamePatchFile>,
+    enabledPatchesByTitle: Map<String, Set<String>>,
     gamesDirPath: String,
     games: List<Ps4GameEntry>,
     buildState: BuildUiState,
     onGamesDirChange: (String) -> Unit,
     onRescan: () -> Unit,
     onRequestStoragePermission: () -> Unit,
+    onImportTurnipDriver: () -> Unit,
+    onSelectDriver: (VulkanDriverInfo) -> Unit,
+    onDeleteDriver: (VulkanDriverInfo) -> Unit,
+    onImportPatchXml: () -> Unit,
+    onTogglePatch: (titleId: String, patchName: String, enabled: Boolean) -> Unit,
     onBuildGame: (Ps4GameEntry) -> Unit,
     onCancelBuild: () -> Unit,
     onDeleteBuild: (Ps4GameEntry) -> Unit,
     onPlayGame: (Ps4GameEntry) -> Unit,
 ) {
     var editedPath by remember(gamesDirPath) { mutableStateOf(gamesDirPath) }
+    var patchModalGame by remember { mutableStateOf<Ps4GameEntry?>(null) }
+
     val isBuilding = buildState.phase in setOf(
         BuildPhase.PREPARING,
         BuildPhase.ANALYZING,
         BuildPhase.LIFTING,
         BuildPhase.ASSEMBLING_LINKING,
     )
+
+    patchModalGame?.let { game ->
+        val matchingFile = patchFiles.firstOrNull { pf ->
+            pf.titleIds.isEmpty() || game.titleId.uppercase() in pf.titleIds
+        }
+        val enabledSet = enabledPatchesByTitle[game.titleId.uppercase()].orEmpty()
+        PatchSelectorDialog(
+            game = game,
+            patchFile = matchingFile,
+            enabledPatches = enabledSet,
+            onToggle = { name, checked -> onTogglePatch(game.titleId, name, checked) },
+            onImportXml = onImportPatchXml,
+            onDismiss = { patchModalGame = null },
+        )
+    }
 
     Scaffold(
         containerColor = BgDark,
@@ -104,7 +140,7 @@ fun AegisNativeDashboard(
                             fontSize = 18.sp,
                         )
                         Text(
-                            text = "On-Device PS4 AOT Recompiler · ARM64 + Vulkan",
+                            text = "PS4 AOT ARM64 · GCN→SPIR-V Vulkan · Turnip",
                             color = Color(0xFF94A3B8),
                             fontSize = 12.sp,
                         )
@@ -128,6 +164,18 @@ fun AegisNativeDashboard(
         ) {
             item {
                 HardwareAndToolchainCard(hardware, toolchain, secondaryDisplay)
+            }
+
+            item {
+                VulkanDriverCard(
+                    drivers = drivers,
+                    activeDriverId = activeDriverId,
+                    patchFileCount = patchFiles.size,
+                    onImportDriver = onImportTurnipDriver,
+                    onSelectDriver = onSelectDriver,
+                    onDeleteDriver = onDeleteDriver,
+                    onImportPatchXml = onImportPatchXml,
+                )
             }
 
             if (buildState.phase != BuildPhase.IDLE) {
@@ -200,9 +248,12 @@ fun AegisNativeDashboard(
             }
 
             items(games, key = { it.id }) { game ->
+                val activePatchCount = enabledPatchesByTitle[game.titleId.uppercase()]?.size ?: 0
                 GameLibraryCard(
                     game = game,
+                    activePatchCount = activePatchCount,
                     isBuildingAny = isBuilding,
+                    onPatches = { patchModalGame = game },
                     onBuild = { onBuildGame(game) },
                     onDelete = { onDeleteBuild(game) },
                     onPlay = { onPlayGame(game) },
@@ -236,7 +287,7 @@ private fun HardwareAndToolchainCard(
                         fontSize = 15.sp,
                     )
                     Text(
-                        text = "${hardware.socModel} · ${hardware.totalRamGb} GB RAM · ${hardware.tier.buildWorkers} build workers",
+                        text = "${hardware.socModel} · ${hardware.totalRamGb} GB RAM · ${hardware.tier.buildWorkers} workers",
                         color = Color(0xFF94A3B8),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
@@ -252,10 +303,165 @@ private fun HardwareAndToolchainCard(
                 StatusPill("RECOMP", if (toolchain.hasRecompiler) AccentGreen else AccentRed)
                 StatusPill("ARM64 AS", if (toolchain.hasAssembler) AccentGreen else AccentRed)
                 StatusPill("ARM64 LD", if (toolchain.hasLinker) AccentGreen else AccentRed)
-                StatusPill("VK RUNTIME", if (toolchain.hasRuntime) AccentGreen else AccentRed)
+                StatusPill("GCN→SPIR-V", if (toolchain.hasRuntime) AccentViolet else AccentRed)
             }
         }
     }
+}
+
+@Composable
+private fun VulkanDriverCard(
+    drivers: List<VulkanDriverInfo>,
+    activeDriverId: String,
+    patchFileCount: Int,
+    onImportDriver: () -> Unit,
+    onSelectDriver: (VulkanDriverInfo) -> Unit,
+    onDeleteDriver: (VulkanDriverInfo) -> Unit,
+    onImportPatchXml: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardDark),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Memory, contentDescription = null, tint = AccentViolet)
+                    Text(
+                        text = "GPU Vulkan / Mesa Turnip",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                    )
+                }
+                StatusPill("$patchFileCount XML PATCHES", AccentBlue)
+            }
+
+            for (driver in drivers) {
+                val selected = driver.id == activeDriverId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (selected) Color(0xFF172554) else Color(0xFF0B1220),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onSelectDriver(driver) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = { onSelectDriver(driver) })
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = driver.name,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${driver.version} · ${driver.author}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    if (!driver.isSystem) {
+                        IconButton(onClick = { onDeleteDriver(driver) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove driver", tint = AccentRed)
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onImportDriver,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Importar Turnip .zip", color = AccentViolet, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onImportPatchXml,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Importar Parche .xml", color = AccentBlue, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PatchSelectorDialog(
+    game: Ps4GameEntry,
+    patchFile: GamePatchFile?,
+    enabledPatches: Set<String>,
+    onToggle: (String, Boolean) -> Unit,
+    onImportXml: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0F172A),
+        title = {
+            Text("Parches shadPS4 · ${game.titleId}", color = Color.White, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            if (patchFile == null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "No hay archivo XML cargado para ${game.titleId}. Importa un parche formato shadPS4 (.xml) y luego recompila el juego.",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 13.sp,
+                    )
+                    OutlinedButton(onClick = onImportXml, modifier = Modifier.fillMaxWidth()) {
+                        Text("Importar archivo .xml", color = AccentBlue)
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Archivo: ${patchFile.file.name} (se aplican al recompilar AOT)",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    for (opt in patchFile.patches) {
+                        val checked = opt.name in enabledPatches
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggle(opt.name, !checked) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggle(opt.name, it) },
+                            )
+                            Column {
+                                Text(opt.name, color = Color.White, fontSize = 13.sp)
+                                Text(
+                                    text = "v${opt.appVer} · ${opt.lineCount} bytes patches",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar", color = AccentBlue)
+            }
+        },
+    )
 }
 
 @Composable
@@ -327,7 +533,9 @@ private fun BuildProgressCard(
 @Composable
 private fun GameLibraryCard(
     game: Ps4GameEntry,
+    activePatchCount: Int,
     isBuildingAny: Boolean,
+    onPatches: () -> Unit,
     onBuild: () -> Unit,
     onDelete: () -> Unit,
     onPlay: () -> Unit,
@@ -356,10 +564,15 @@ private fun GameLibraryCard(
                         fontFamily = FontFamily.Monospace,
                     )
                 }
-                StatusPill(
-                    text = if (game.isBuilt) "NATIVE READY" else "NOT BUILT",
-                    color = if (game.isBuilt) AccentGreen else AccentAmber,
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (activePatchCount > 0) {
+                        StatusPill("$activePatchCount PATCH", AccentViolet)
+                    }
+                    StatusPill(
+                        text = if (game.isBuilt) "NATIVE READY" else "NOT BUILT",
+                        color = if (game.isBuilt) AccentGreen else AccentAmber,
+                    )
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -374,6 +587,9 @@ private fun GameLibraryCard(
                         Spacer(Modifier.width(4.dp))
                         Text("Jugar Nativo")
                     }
+                    IconButton(onClick = onPatches, enabled = !isBuildingAny) {
+                        Icon(Icons.Default.Tune, contentDescription = "Patches", tint = AccentViolet)
+                    }
                     OutlinedButton(onClick = onBuild, enabled = !isBuildingAny) {
                         Icon(Icons.Default.Build, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(4.dp))
@@ -387,11 +603,14 @@ private fun GameLibraryCard(
                         onClick = onBuild,
                         enabled = !isBuildingAny,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Default.Build, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Build On-Device (x86-64 → ARM64 .so)")
+                        Text("Build On-Device")
+                    }
+                    IconButton(onClick = onPatches, enabled = !isBuildingAny) {
+                        Icon(Icons.Default.Tune, contentDescription = "Patches", tint = AccentViolet)
                     }
                 }
             }

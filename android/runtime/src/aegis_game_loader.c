@@ -226,7 +226,15 @@ static void *guest_bootstrap_thread(void *raw) {
         goto done;
     }
 
-    // 7. Initialize static TLS, process param, sigintr, preloaded modules, and entry args.
+    // 7. Configure per-game persistent SPIR-V shader cache directory.
+    {
+        extern void aegis_gnm_set_shader_cache_dir(const char *dir);
+        char cache_dir[1280];
+        snprintf(cache_dir, sizeof(cache_dir), "%s/shader_cache", args->build_dir);
+        aegis_gnm_set_shader_cache_dir(cache_dir);
+    }
+
+    // 8. Initialize static TLS, process param, sigintr, preloaded modules, and entry args.
     recomp_init_tls_modules(ctx, manifest->tls_modules, (size_t)manifest->tls_count);
     recomp_init_process_param(ctx, manifest->proc_param_addr);
     if (manifest->sigintr_addr != 0 && ps4_signal_set_sigintr_addr) {

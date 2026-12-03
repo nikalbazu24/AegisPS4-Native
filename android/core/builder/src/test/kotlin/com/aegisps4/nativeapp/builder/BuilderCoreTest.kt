@@ -74,4 +74,48 @@ class BuilderCoreTest {
         assertEquals("compile", p.stage)
         assertEquals(0.5f, p.fraction, 0.001f)
     }
+
+    @Test
+    fun parseTurnipMetaJson() {
+        val meta = TurnipDriverManager.parseAdrenoToolsMetaJson(
+            """{
+              "schemaVersion": 1,
+              "name": "Mesa Turnip 25.1.0-R2",
+              "description": "Adreno 740 / Snapdragon 8 Gen 2",
+              "author": "K11MCH1",
+              "driverVersion": "25.1.0",
+              "libraryName": "libvulkan_freedreno.so"
+            }"""
+        )
+        assertNotNull(meta)
+        assertEquals("Mesa Turnip 25.1.0-R2", meta!!.name)
+        assertEquals("25.1.0", meta.driverVersion)
+        assertEquals("libvulkan_freedreno.so", meta.libraryName)
+    }
+
+    @Test
+    fun parseShadPs4PatchXml() {
+        val xml = """
+            <Patch>
+              <TitleID><ID>CUSA03173</ID><ID>CUSA00900</ID></TitleID>
+              <Metadata Name="60 FPS Unlock" AppVer="01.09" AppElf="eboot.bin" Author="illusion">
+                <PatchList>
+                  <Line Type="bytes" Address="0x01234560" Value="9090"/>
+                  <Line Type="bytes" Address="0x01234570" Value="c3"/>
+                </PatchList>
+              </Metadata>
+              <Metadata Name="Disable Chromatic Aberration" AppVer="01.09" AppElf="eboot.bin">
+                <PatchList>
+                  <Line Type="bytes" Address="0x01234600" Value="00"/>
+                </PatchList>
+              </Metadata>
+            </Patch>
+        """.trimIndent()
+        val parsed = PatchKitManager.parseShadPs4PatchXml(xml, java.io.File("bloodborne.xml"))
+        assertNotNull(parsed)
+        assertTrue("CUSA03173" in parsed!!.titleIds)
+        assertEquals(2, parsed.patches.size)
+        assertEquals("60 FPS Unlock", parsed.patches[0].name)
+        assertEquals(2, parsed.patches[0].lineCount)
+    }
 }

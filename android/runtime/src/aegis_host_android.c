@@ -152,12 +152,12 @@ __attribute__((weak)) pthread_t ps4_fiber_endpoint_host_thread(GuestContext *ctx
 
 __attribute__((weak)) int ps4_music_player_is_bgm_playing(void) { return 0; }
 __attribute__((weak)) void ps4_np_manager_notify_user_event(int ev, int user_id) { (void)ev; (void)user_id; }
+__attribute__((weak)) int ps4_rif_license_only_entitlements(const char *service_id, void *visit, void *arg) {
+    (void)service_id; (void)visit; (void)arg;
+    return 0;
+}
 
 __attribute__((weak)) void ps4_gnm_on_flip(uint32_t handle, int32_t buf_index) { (void)handle; (void)buf_index; }
-__attribute__((weak)) int ps4_gnm_metal_present(uint64_t addr, uint32_t w, uint32_t h, uint32_t pitch, uint32_t fmt) {
-    (void)addr; (void)w; (void)h; (void)pitch; (void)fmt;
-    return -1;
-}
 __attribute__((weak)) int ps4_gnm_read_display_cpu(uint64_t addr, void *dst, size_t size) {
     (void)addr; (void)dst; (void)size;
     return -1;
