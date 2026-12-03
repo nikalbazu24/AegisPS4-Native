@@ -29,7 +29,6 @@ android {
     externalNativeBuild {
         cmake {
             path = file("../runtime/CMakeLists.txt")
-            version = "3.22.1"
         }
     }
 
