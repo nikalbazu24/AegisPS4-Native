@@ -104,6 +104,7 @@ target_compile_options(aegis_ps4_runtime PRIVATE
     -Wno-missing-field-initializers
     -Wno-sign-compare
     -Wno-implicit-function-declaration
+    -Wno-int-conversion
 )
 
 target_link_options(aegis_ps4_runtime PRIVATE

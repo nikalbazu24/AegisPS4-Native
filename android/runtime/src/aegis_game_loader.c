@@ -38,6 +38,84 @@ static void loader_log(aegis_log_callback_t cb, void *user, const char *msg) {
     }
 }
 
+#if defined(__ANDROID__)
+typedef struct AegisStdioTap {
+    int pipe_r;
+    int pipe_w;
+    int saved_stdout;
+    int saved_stderr;
+    pthread_t reader;
+    int active;
+    aegis_log_callback_t cb;
+    void *user;
+} AegisStdioTap;
+
+static void *stdio_tap_thread(void *raw) {
+    AegisStdioTap *tap = (AegisStdioTap *)raw;
+    char buf[512];
+    char line[512];
+    size_t line_len = 0;
+    for (;;) {
+        ssize_t n = read(tap->pipe_r, buf, sizeof(buf));
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c == '\n' || line_len >= sizeof(line) - 1) {
+                line[line_len] = '\0';
+                if (line_len > 0) {
+                    loader_log(tap->cb, tap->user, line);
+                }
+                line_len = 0;
+            } else if (c != '\r') {
+                line[line_len++] = c;
+            }
+        }
+    }
+    if (line_len > 0) {
+        line[line_len] = '\0';
+        loader_log(tap->cb, tap->user, line);
+    }
+    return NULL;
+}
+
+static void stdio_tap_start(AegisStdioTap *tap, aegis_log_callback_t cb, void *user) {
+    memset(tap, 0, sizeof(*tap));
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    tap->pipe_r = fds[0];
+    tap->pipe_w = fds[1];
+    tap->saved_stdout = dup(STDOUT_FILENO);
+    tap->saved_stderr = dup(STDERR_FILENO);
+    tap->cb = cb;
+    tap->user = user;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    dup2(tap->pipe_w, STDOUT_FILENO);
+    dup2(tap->pipe_w, STDERR_FILENO);
+    if (pthread_create(&tap->reader, NULL, stdio_tap_thread, tap) == 0) {
+        tap->active = 1;
+    }
+}
+
+static void stdio_tap_stop(AegisStdioTap *tap) {
+    if (!tap->active) return;
+    fflush(stdout);
+    fflush(stderr);
+    if (tap->saved_stdout >= 0) {
+        dup2(tap->saved_stdout, STDOUT_FILENO);
+        close(tap->saved_stdout);
+    }
+    if (tap->saved_stderr >= 0) {
+        dup2(tap->saved_stderr, STDERR_FILENO);
+        close(tap->saved_stderr);
+    }
+    close(tap->pipe_w);
+    pthread_join(tap->reader, NULL);
+    close(tap->pipe_r);
+    tap->active = 0;
+}
+#endif
+
 void aegis_request_stop_game(void) {
     atomic_store(&g_stop_requested, 1);
 }
@@ -52,6 +130,11 @@ static void *guest_bootstrap_thread(void *raw) {
     char img_path[1280];
     char line[512];
 
+#if defined(__ANDROID__)
+    AegisStdioTap stdio_tap;
+    stdio_tap_start(&stdio_tap, args->log_cb, args->log_user);
+#endif
+
     snprintf(so_path, sizeof(so_path), "%s/libps4_game.so", args->build_dir);
     snprintf(img_path, sizeof(img_path), "%s/guest_image.bin", args->build_dir);
 
@@ -63,8 +146,7 @@ static void *guest_bootstrap_thread(void *raw) {
         snprintf(line, sizeof(line), "dlopen(%s) failed: %s", so_path, dlerror());
         loader_log(args->log_cb, args->log_user, line);
         args->exit_code = -2;
-        atomic_store(&g_game_running, 0);
-        return NULL;
+        goto done;
     }
 
     pthread_mutex_lock(&g_loader_mu);
@@ -76,8 +158,7 @@ static void *guest_bootstrap_thread(void *raw) {
         snprintf(line, sizeof(line), "Missing aegis_game_manifest symbol: %s", dlerror());
         loader_log(args->log_cb, args->log_user, line);
         args->exit_code = -3;
-        atomic_store(&g_game_running, 0);
-        return NULL;
+        goto done;
     }
 
     if (manifest->magic != AEGIS_MANIFEST_MAGIC || manifest->abi_version != AEGIS_MANIFEST_ABI) {
@@ -85,8 +166,7 @@ static void *guest_bootstrap_thread(void *raw) {
                  manifest->magic, manifest->abi_version);
         loader_log(args->log_cb, args->log_user, line);
         args->exit_code = -4;
-        atomic_store(&g_game_running, 0);
-        return NULL;
+        goto done;
     }
 
     snprintf(line, sizeof(line),
@@ -143,8 +223,7 @@ static void *guest_bootstrap_thread(void *raw) {
         snprintf(line, sizeof(line), "Failed to load guest_image.bin from %s", img_path);
         loader_log(args->log_cb, args->log_user, line);
         args->exit_code = -5;
-        atomic_store(&g_game_running, 0);
-        return NULL;
+        goto done;
     }
 
     // 7. Initialize static TLS, process param, sigintr, preloaded modules, and entry args.
@@ -168,6 +247,11 @@ static void *guest_bootstrap_thread(void *raw) {
     loader_log(args->log_cb, args->log_user, "Guest execution returned cleanly.");
     recomp_free_runtime(ctx);
     args->exit_code = 0;
+
+done:
+#if defined(__ANDROID__)
+    stdio_tap_stop(&stdio_tap);
+#endif
     atomic_store(&g_game_running, 0);
     return NULL;
 }

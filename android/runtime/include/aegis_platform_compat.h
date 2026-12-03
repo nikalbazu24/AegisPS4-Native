@@ -60,13 +60,14 @@ static inline uint64_t mach_absolute_time(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
-static inline int pthread_threadid_np(pthread_t thread, uint64_t *thread_id) {
+static inline int aegis_pthread_threadid_np(uintptr_t thread, uint64_t *thread_id) {
     (void)thread;
     if (thread_id) {
         *thread_id = (uint64_t)syscall(SYS_gettid);
     }
     return 0;
 }
+#define pthread_threadid_np(th, out_tid) aegis_pthread_threadid_np((uintptr_t)(th), (out_tid))
 
 static inline int pthread_main_np(void) {
     return (pid_t)syscall(SYS_gettid) == getpid() ? 1 : 0;
