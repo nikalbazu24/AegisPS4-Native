@@ -110,6 +110,20 @@ int kqueue(void) {
     return -1;
 }
 
+#if defined(__ANDROID__)
+__attribute__((weak)) int backtrace(void **buffer, int size) {
+    (void)buffer;
+    (void)size;
+    return 0;
+}
+
+__attribute__((weak)) void backtrace_symbols_fd(void *const *buffer, int size, int fd) {
+    (void)buffer;
+    (void)size;
+    (void)fd;
+}
+#endif
+
 // ---- Weak subsystem hooks overridden as additional modules are enabled ----
 
 __attribute__((weak)) void ps4_stall_watchdog_note_present(void) {}
