@@ -21,7 +21,7 @@ struct AssociatedInsts;
 
 class Value {
 public:
-    Value() = default;
+    constexpr Value() : type{}, inst{nullptr} {}
     explicit Value(IR::Inst* value) : type{Type::Opaque}, inst{value} {}
     explicit Value(IR::ScalarReg reg) : type{Type::ScalarReg}, sreg{reg} {}
     explicit Value(IR::VectorReg reg) : type{Type::VectorReg}, vreg{reg} {}
@@ -129,7 +129,7 @@ public:
 private:
     IR::Type type{};
     union {
-        IR::Inst* inst{};
+        IR::Inst* inst;
         IR::ScalarReg sreg;
         IR::VectorReg vreg;
         IR::VirtualReg reg;

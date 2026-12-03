@@ -940,7 +940,7 @@ static VkDescriptorSet BuildDescriptorSetForStages(
                     if (bb.buffer_slot < GCN_MAX_BUFFERS) {
                         push_out.buf_sizes[bb.buffer_slot] = static_cast<uint32_t>(clamped);
                     }
-                    const void *src = GuestMemPtr(ctx, desc.base_addr & ~3ULL, static_cast<size_t>(clamped));
+                    const void *src = GuestMemPtr(ctx, desc.base_address & ~3ULL, static_cast<size_t>(clamped));
                     if (src) {
                         const VkDeviceSize off = UploadToRing(src, clamped);
                         if (off != UINT64_MAX) {
