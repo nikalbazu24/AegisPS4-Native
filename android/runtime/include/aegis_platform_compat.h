@@ -113,6 +113,24 @@ static inline int aegis_pthread_setname_2(pthread_t th, const char *name) {
 #define st_ctimespec st_ctim
 #endif
 
+#if defined(__ANDROID__)
+// Bionic <sys/stat.h> defines st_*time_nsec as macros, which collides with OrbisStat fields.
+#undef st_atime_nsec
+#undef st_mtime_nsec
+#undef st_ctime_nsec
+
+#ifndef PTHREAD_CANCEL_ENABLE
+#define PTHREAD_CANCEL_ENABLE  0
+#define PTHREAD_CANCEL_DISABLE 1
+#endif
+static inline int pthread_setcancelstate(int state, int *oldstate) {
+    (void)state;
+    if (oldstate) *oldstate = PTHREAD_CANCEL_ENABLE;
+    return 0;
+}
+static inline void pthread_testcancel(void) {}
+#endif
+
 #ifndef MAP_JIT
 #define MAP_JIT 0
 #endif
