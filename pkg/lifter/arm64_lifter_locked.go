@@ -183,10 +183,11 @@ func (l *Arm64Lifter) splitGuard(size int, atomic, slow []string) []string {
 		"    tbnz x17, #4, "+split, // the last byte is in the next 16-byte granule
 	)
 	out = append(out, atomic...)
+	adrpSplit, addSplit := l.adrpLocalSym("x30", "recomp_split_lock")
 	out = append(out, "    b "+done,
 		split+":",
-		"    adrp x30, "+splitLockSym+"@PAGE",
-		"    add x30, x30, "+splitLockSym+"@PAGEOFF",
+		adrpSplit,
+		addSplit,
 		spin+":",
 		"    mov w17, #1",
 		"    swpa w17, w17, [x30]",
@@ -194,8 +195,8 @@ func (l *Arm64Lifter) splitGuard(size int, atomic, slow []string) []string {
 		"    dmb ish")
 	out = append(out, slow...)
 	return append(out,
-		"    adrp x30, "+splitLockSym+"@PAGE",
-		"    add x30, x30, "+splitLockSym+"@PAGEOFF",
+		adrpSplit,
+		addSplit,
 		"    stlr wzr, [x30]",
 		"    dmb ish",
 		done+":")

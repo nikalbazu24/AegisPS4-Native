@@ -60,6 +60,13 @@ type Config struct {
 	// the executable before analysis.
 	PatchFile string
 	Patches   []string
+	// Target selects the code generation ABI ("darwin-arm64" or "android-arm64").
+	Target string
+	// AsPath, LdPath, RuntimeLib, KeepAsm configure the on-device Android ARM64 assemble/link pipeline.
+	AsPath     string
+	LdPath     string
+	RuntimeLib string
+	KeepAsm    bool
 }
 
 // stringList is a repeatable string flag.
@@ -120,6 +127,10 @@ func normalizeArgs(args []string) ([]string, []string) {
 		"-app-dir": true, "--app-dir": true,
 		"-patches": true, "--patches": true,
 		"-patch": true, "--patch": true,
+		"-target": true, "--target": true,
+		"-as": true, "--as": true,
+		"-ld": true, "--ld": true,
+		"-runtime-lib": true, "--runtime-lib": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -152,6 +163,7 @@ func ParseArgs(args []string) (*Config, error) {
 		OptLevel:  "2",
 		ChunkSize: 250,
 		TSO:       true,
+		Target:    "darwin-arm64",
 	}
 
 	var help bool
@@ -186,6 +198,11 @@ func ParseArgs(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.JSON, "json", false, "Emit progress as JSON lines on stdout")
 	fs.StringVar(&cfg.PatchFile, "patches", "", "shadPS4-format patch XML applied before analysis")
 	fs.Var((*stringList)(&cfg.Patches), "patch", "Name of a patch set to apply (repeatable)")
+	fs.StringVar(&cfg.Target, "target", cfg.Target, "Target ABI: darwin-arm64 or android-arm64")
+	fs.StringVar(&cfg.AsPath, "as", "", "Path to ARM64 assembler binary for android-arm64 builds")
+	fs.StringVar(&cfg.LdPath, "ld", "", "Path to ARM64 linker binary for android-arm64 builds")
+	fs.StringVar(&cfg.RuntimeLib, "runtime-lib", "", "Path to prebuilt libaegis_ps4_runtime.so for android-arm64 linking")
+	fs.BoolVar(&cfg.KeepAsm, "keep-asm", false, "Keep intermediate .s and .o files after linking libps4_game.so")
 	fs.BoolVar(&cfg.Verbose, "verbose", cfg.Verbose, "Verbose logging")
 	fs.BoolVar(&cfg.Verbose, "v", cfg.Verbose, "Verbose logging (short)")
 	fs.BoolVar(&help, "help", false, "Show help message")
@@ -456,108 +473,114 @@ func Execute(args []string) (err error) {
 		return errBuildCancelled
 	}
 
-	// Step 3: C Source Code Generation
+	// Step 3: Code Generation
+	targetABI, okTarget := lifter.ParseTargetABI(cfg.Target)
+	if !okTarget {
+		return fmt.Errorf("unknown target %q (expected darwin-arm64 or android-arm64)", cfg.Target)
+	}
 	stepStart = time.Now()
-	ev.Progress("emit", 3, 4, "stages", "emitting C sources")
-	logf("[ps4-recomp] [3/4] Emitting source files to '%s/'...\n", cfg.OutDir)
+	ev.Progress("emit", 3, 4, "stages", "emitting ARM64 assembly")
+	logf("[ps4-recomp] [3/4] Emitting %s files to '%s/'...\n", targetABI, cfg.OutDir)
 	if err := os.MkdirAll(cfg.OutDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create output directory '%s': %w", cfg.OutDir, err)
 	}
 
-	runtimeOutDir := filepath.Join(cfg.OutDir, "runtime")
-	var runtimeSrc fs.FS
-	if runtimeDir, err := findRuntimeDir(); err == nil {
-		if err := copyDir(runtimeDir, runtimeOutDir); err != nil {
-			return fmt.Errorf("failed to copy runtime files: %w", err)
-		}
-		runtimeSrc = os.DirFS(runtimeDir)
-	} else {
-		logf("             Using embedded runtime files (standalone mode)...\n")
-		if err := recompruntime.Extract(runtimeOutDir); err != nil {
-			return fmt.Errorf("failed to extract embedded runtime: %w", err)
-		}
-		runtimeSrc = recompruntime.FS
-	}
-	// An earlier build of this output directory may hold runtime sources that have since been
-	// removed; every source found there is compiled, so they must go.
-	if err := pruneStaleRuntime(runtimeOutDir, runtimeSrc); err != nil {
-		return fmt.Errorf("failed to remove stale runtime files: %w", err)
-	}
-
 	var runtimeCFiles []string
 	var runtimeIncludeDirs []string
-	seenInc := make(map[string]bool)
-	seenInc[cfg.OutDir] = true
-	seenInc[runtimeOutDir] = true
-
-	err = filepath.Walk(runtimeOutDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
+	if !targetABI.IsELF() {
+		runtimeOutDir := filepath.Join(cfg.OutDir, "runtime")
+		var runtimeSrc fs.FS
+		if runtimeDir, err := findRuntimeDir(); err == nil {
+			if err := copyDir(runtimeDir, runtimeOutDir); err != nil {
+				return fmt.Errorf("failed to copy runtime files: %w", err)
+			}
+			runtimeSrc = os.DirFS(runtimeDir)
+		} else {
+			logf("             Using embedded runtime files (standalone mode)...\n")
+			if err := recompruntime.Extract(runtimeOutDir); err != nil {
+				return fmt.Errorf("failed to extract embedded runtime: %w", err)
+			}
+			runtimeSrc = recompruntime.FS
 		}
-		if info.IsDir() {
-			if !seenInc[path] {
-				seenInc[path] = true
-				runtimeIncludeDirs = append(runtimeIncludeDirs, path)
+		// An earlier build of this output directory may hold runtime sources that have since been
+		// removed; every source found there is compiled, so they must go.
+		if err := pruneStaleRuntime(runtimeOutDir, runtimeSrc); err != nil {
+			return fmt.Errorf("failed to remove stale runtime files: %w", err)
+		}
+
+		seenInc := make(map[string]bool)
+		seenInc[cfg.OutDir] = true
+		seenInc[runtimeOutDir] = true
+
+		err = filepath.Walk(runtimeOutDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if !seenInc[path] {
+					seenInc[path] = true
+					runtimeIncludeDirs = append(runtimeIncludeDirs, path)
+				}
+				return nil
+			}
+			if isRuntimeSource(info.Name()) {
+				runtimeCFiles = append(runtimeCFiles, path)
 			}
 			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed scanning runtime files: %w", err)
 		}
-		if isRuntimeSource(info.Name()) {
-			runtimeCFiles = append(runtimeCFiles, path)
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("failed scanning runtime files: %w", err)
-	}
 
-	thirdPartyOutDir := filepath.Join(cfg.OutDir, "3rdparty")
-	register3rdPartyDir(thirdPartyOutDir)
+		thirdPartyOutDir := filepath.Join(cfg.OutDir, "3rdparty")
+		register3rdPartyDir(thirdPartyOutDir)
 
-	gcnInc, gcnLib := findGcnRecompiler()
-	spirvInc, _ := findSpirvCross()
-	atracInc, atracLib, atracSrcs := findLibAtrac9()
-	minimp3Inc := findMinimp3()
+		gcnInc, gcnLib := findGcnRecompiler()
+		spirvInc, _ := findSpirvCross()
+		atracInc, atracLib, atracSrcs := findLibAtrac9()
+		minimp3Inc := findMinimp3()
 
-	if (gcnLib == "" || spirvInc == "" || (atracLib == "" && len(atracSrcs) == 0) || minimp3Inc == "") && thirdparty.HasEmbedded() {
-		logf("             Extracting embedded 3rdparty libraries to '%s'...\n", thirdPartyOutDir)
-		if err := thirdparty.Extract(thirdPartyOutDir); err != nil {
-			return fmt.Errorf("failed to extract embedded 3rdparty libraries: %w", err)
+		if (gcnLib == "" || spirvInc == "" || (atracLib == "" && len(atracSrcs) == 0) || minimp3Inc == "") && thirdparty.HasEmbedded() {
+			logf("             Extracting embedded 3rdparty libraries to '%s'...\n", thirdPartyOutDir)
+			if err := thirdparty.Extract(thirdPartyOutDir); err != nil {
+				return fmt.Errorf("failed to extract embedded 3rdparty libraries: %w", err)
+			}
+			gcnInc, gcnLib = findGcnRecompiler()
+			spirvInc, _ = findSpirvCross()
+			atracInc, atracLib, atracSrcs = findLibAtrac9()
+			minimp3Inc = findMinimp3()
 		}
-		gcnInc, gcnLib = findGcnRecompiler()
-		spirvInc, _ = findSpirvCross()
-		atracInc, atracLib, atracSrcs = findLibAtrac9()
-		minimp3Inc = findMinimp3()
-	}
 
-	if gcnLib != "" {
-		// the runtime is compiled against these headers: the library must be their build
-		if err := checkGcnLibrary(gcnLib); err != nil {
-			return err
+		if gcnLib != "" {
+			// the runtime is compiled against these headers: the library must be their build
+			if err := checkGcnLibrary(gcnLib); err != nil {
+				return err
+			}
 		}
-	}
-	if gcnInc != "" && !seenInc[gcnInc] {
-		seenInc[gcnInc] = true
-		runtimeIncludeDirs = append(runtimeIncludeDirs, gcnInc)
-	}
-	if spirvInc != "" && !seenInc[spirvInc] {
-		seenInc[spirvInc] = true
-		runtimeIncludeDirs = append(runtimeIncludeDirs, spirvInc)
-	}
-	if atracInc != "" {
-		if !seenInc[atracInc] {
-			seenInc[atracInc] = true
-			runtimeIncludeDirs = append(runtimeIncludeDirs, atracInc)
+		if gcnInc != "" && !seenInc[gcnInc] {
+			seenInc[gcnInc] = true
+			runtimeIncludeDirs = append(runtimeIncludeDirs, gcnInc)
 		}
-		if atracLib == "" {
-			runtimeCFiles = append(runtimeCFiles, atracSrcs...)
+		if spirvInc != "" && !seenInc[spirvInc] {
+			seenInc[spirvInc] = true
+			runtimeIncludeDirs = append(runtimeIncludeDirs, spirvInc)
 		}
+		if atracInc != "" {
+			if !seenInc[atracInc] {
+				seenInc[atracInc] = true
+				runtimeIncludeDirs = append(runtimeIncludeDirs, atracInc)
+			}
+			if atracLib == "" {
+				runtimeCFiles = append(runtimeCFiles, atracSrcs...)
+			}
+		}
+		if minimp3Inc != "" && !seenInc[minimp3Inc] {
+			seenInc[minimp3Inc] = true
+			runtimeIncludeDirs = append(runtimeIncludeDirs, minimp3Inc)
+		}
+		slices.Sort(runtimeCFiles)
+		slices.Sort(runtimeIncludeDirs)
 	}
-	if minimp3Inc != "" && !seenInc[minimp3Inc] {
-		seenInc[minimp3Inc] = true
-		runtimeIncludeDirs = append(runtimeIncludeDirs, minimp3Inc)
-	}
-	slices.Sort(runtimeCFiles)
-	slices.Sort(runtimeIncludeDirs)
 
 	knownFuncs := make(map[uint64]bool, len(funcs))
 	for _, f := range funcs {
@@ -566,7 +589,9 @@ func Execute(args []string) (err error) {
 
 	l := lifter.NewArm64Lifter(knownFuncs)
 	l.SetTSO(cfg.TSO)
+	l.Target = targetABI
 	em := emitter.NewAsmEmitter(loaded, d, l)
+	em.Target = targetABI
 	em.AppDir = cfg.AppDir
 	em.CopyResources = cfg.CopyResources
 	em.Modules = moduleInfos
@@ -627,10 +652,29 @@ func Execute(args []string) (err error) {
 		return errBuildCancelled
 	}
 
-	// Step 4: Compile with Clang
+	// Step 4: Compile / Assemble
 	targetBin := filepath.Join(cfg.OutDir, "ps4_app")
 	appBundle := ""
-	if cfg.Compile {
+	if targetABI.IsELF() {
+		targetBin = filepath.Join(cfg.OutDir, "libps4_game.so")
+		if cfg.Compile {
+			stepStart = time.Now()
+			ev.Progress("compile", 0, int64(len(cFiles)), "files", "assembling ARM64 ELF")
+			logf("[ps4-recomp] [4/4] Assembling & linking Android ARM64 library (%d chunks, %d workers)...\n",
+				len(cFiles), cfg.Jobs)
+			soPath, err := assembleAndLinkAndroid(ctx, cFiles, cfg.OutDir, cfg.AsPath, cfg.LdPath, cfg.RuntimeLib, cfg.Jobs, cfg.KeepAsm, func(done, total int64) {
+				ev.Progress("compile", done, total, "files", "assembling ARM64 ELF")
+			})
+			if err != nil {
+				return fmt.Errorf("android assembly/link failed: %w", err)
+			}
+			targetBin = soPath
+			logf("             Built Android shared library: %s | Time: %v\n",
+				targetBin, time.Since(stepStart).Round(time.Millisecond))
+		} else {
+			logln("[ps4-recomp] [4/4] Android assembly skipped (--compile=false).")
+		}
+	} else if cfg.Compile {
 		stepStart = time.Now()
 		ev.Progress("compile", 0, int64(len(cFiles)), "files", "compiling")
 		debugNote := ""

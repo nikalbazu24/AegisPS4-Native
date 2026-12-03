@@ -99,6 +99,8 @@ type AsmEmitter struct {
 	// Warnings collects generation-time problems that do not stop the generation (the caller
 	// prints them in its summary).
 	Warnings []string
+	// Target selects Darwin Mach-O (default) or Android ARM64 ELF PIC output.
+	Target lifter.TargetABI
 }
 
 // maxModuleSegments is the number of segments a module registers with the runtime
@@ -264,6 +266,12 @@ func (e *AsmEmitter) ResolveEntryAddress() (uint64, string, error) {
 func (e *AsmEmitter) EmitAll(outDir string) ([]string, error) {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, err
+	}
+	if e.Target.IsELF() {
+		if e.lifter != nil {
+			e.lifter.Target = e.Target
+		}
+		return e.EmitAndroidAll(outDir)
 	}
 
 	var buildFiles []string
@@ -458,7 +466,105 @@ func (e *AsmEmitter) EmitChunkedAsm(outDir string, targetBudget int) ([]string, 
 	return generatedFiles, nil
 }
 
+func (e *AsmEmitter) fnSymbolForTarget(addr uint64) string {
+	var num [20]byte
+	if e.Target.IsELF() {
+		return "fn_0x" + string(strconv.AppendUint(num[:0], addr, 16))
+	}
+	return "_fn_0x" + string(strconv.AppendUint(num[:0], addr, 16))
+}
+
+func (e *AsmEmitter) emitAndroidChunkedAsm(outDir string, targetBudget int) ([]string, []bool, error) {
+	fnAddrs := e.functionAddrs()
+
+	if targetBudget <= 0 {
+		targetBudget = 15000
+	}
+	maxFuncsPerChunk := e.ChunkSize
+	if maxFuncsPerChunk <= 0 {
+		maxFuncsPerChunk = 250
+	}
+
+	var chunks [][]uint64
+	var currentChunk []uint64
+	currentInsts := 0
+
+	insts := e.instCountByAddr()
+	for _, addr := range fnAddrs {
+		nInsts := insts[addr]
+		if len(currentChunk) > 0 && (currentInsts+nInsts > targetBudget || len(currentChunk) >= maxFuncsPerChunk) {
+			chunks = append(chunks, currentChunk)
+			currentChunk = nil
+			currentInsts = 0
+		}
+		currentChunk = append(currentChunk, addr)
+		currentInsts += nInsts
+	}
+	if len(currentChunk) > 0 {
+		chunks = append(chunks, currentChunk)
+	}
+	if len(chunks) == 0 {
+		chunks = append(chunks, []uint64{})
+	}
+
+	chunkInsts := make([]int, len(chunks))
+	for i, addrs := range chunks {
+		n := 0
+		for _, addr := range addrs {
+			n += insts[addr]
+		}
+		chunkInsts[i] = n
+	}
+
+	chunkErrs := make([]error, len(chunks))
+	chunkHasResume := make([]bool, len(chunks))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	workers := e.Workers
+	if workers <= 0 {
+		workers = runtime.NumCPU()
+	}
+	workers = min(workers, len(chunks))
+	for range workers {
+		wg.Go(func() {
+			d := e.disasm
+			if len(d.Functions) == 0 {
+				d = d.Clone()
+			}
+			for chunkIdx := range jobs {
+				chunkFileName := fmt.Sprintf("code_%03d.s", chunkIdx)
+				chunkPath := filepath.Join(outDir, chunkFileName)
+				hasRes, err := e.emitSingleAsmChunkCore(d, chunkPath, chunkIdx, chunks[chunkIdx], chunkInsts[chunkIdx], false)
+				if err != nil {
+					chunkErrs[chunkIdx] = fmt.Errorf("failed to emit %s: %w", chunkFileName, err)
+				} else {
+					chunkHasResume[chunkIdx] = hasRes
+				}
+			}
+		})
+	}
+	for idx := range chunks {
+		jobs <- idx
+	}
+	close(jobs)
+	wg.Wait()
+
+	generatedFiles := make([]string, 0, len(chunks))
+	for chunkIdx := range chunks {
+		if err := chunkErrs[chunkIdx]; err != nil {
+			return nil, nil, err
+		}
+		generatedFiles = append(generatedFiles, filepath.Join(outDir, fmt.Sprintf("code_%03d.s", chunkIdx)))
+	}
+	return generatedFiles, chunkHasResume, nil
+}
+
 func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chunkIdx int, chunkAddrs []uint64, instBudget int) error {
+	_, err := e.emitSingleAsmChunkCore(d, path, chunkIdx, chunkAddrs, instBudget, true)
+	return err
+}
+
+func (e *AsmEmitter) emitSingleAsmChunkCore(d *disasm.Disassembler, path string, chunkIdx int, chunkAddrs []uint64, instBudget int, emitRegC bool) (bool, error) {
 	var buf bytes.Buffer
 	if instBudget > 0 {
 		buf.Grow(instBudget * 192)
@@ -466,6 +572,9 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	w := &buf
 	// Chunk workers share the emitter, so lifting state is per call.
 	l := e.lifter.Clone()
+	if l != nil {
+		l.Target = e.Target
+	}
 	var linesBuf []string
 
 	w.WriteString("// Chunk ")
@@ -473,7 +582,11 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	w.WriteString(" (")
 	w.WriteString(strconv.Itoa(len(chunkAddrs)))
 	w.WriteString(" functions)\n")
-	w.WriteString(guestTextSection)
+	if e.Target.IsELF() {
+		w.WriteString(guestTextSectionELF)
+	} else {
+		w.WriteString(guestTextSection)
+	}
 	w.WriteString("\n.p2align 2\n\n")
 
 	var num [16]byte
@@ -486,13 +599,17 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	for _, addr := range chunkAddrs {
 		if shim, isShimmed := e.shimMap[addr]; isShimmed {
 			// Forward directly to host shim via bridge
-			writeShimStub(w, fnSymbol(addr), shim, addr)
+			if e.Target.IsELF() {
+				writeShimStubELF(w, e.fnSymbolForTarget(addr), shim, addr)
+			} else {
+				writeShimStub(w, fnSymbol(addr), shim, addr)
+			}
 			continue
 		}
 
 		fn, err := e.loadFunction(d, addr)
 		if err != nil {
-			return fmt.Errorf("0x%x: %w", addr, err)
+			return false, fmt.Errorf("0x%x: %w", addr, err)
 		}
 		if fn == nil {
 			continue
@@ -500,11 +617,21 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 
 		// hexAddr must not alias num: the block labels below reuse num.
 		hexAddr := strconv.FormatUint(addr, 16)
-		w.WriteString(".globl _fn_0x")
-		w.WriteString(hexAddr)
-		w.WriteString("\n_fn_0x")
-		w.WriteString(hexAddr)
-		w.WriteString(":\n")
+		if e.Target.IsELF() {
+			w.WriteString(".globl fn_0x")
+			w.WriteString(hexAddr)
+			w.WriteString("\n.type fn_0x")
+			w.WriteString(hexAddr)
+			w.WriteString(", @function\nfn_0x")
+			w.WriteString(hexAddr)
+			w.WriteString(":\n")
+		} else {
+			w.WriteString(".globl _fn_0x")
+			w.WriteString(hexAddr)
+			w.WriteString("\n_fn_0x")
+			w.WriteString(hexAddr)
+			w.WriteString(":\n")
+		}
 		w.WriteString(lifter.FunctionPrologue)
 		w.WriteByte('\n')
 
@@ -572,17 +699,30 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 				}
 			}
 		}
-		w.WriteString("    ldr x30, [sp], #16\n    ret\n\n")
+		w.WriteString("    ldr x30, [sp], #16\n    ret\n")
+		if e.Target.IsELF() {
+			w.WriteString(".size fn_0x")
+			w.WriteString(hexAddr)
+			w.WriteString(", .-fn_0x")
+			w.WriteString(hexAddr)
+			w.WriteByte('\n')
+		}
+		w.WriteByte('\n')
 	}
-	writeResumeTable(w, chunkIdx, resume)
-
-	// Chunk registration function in C (for dispatch table)
-	regFileName := strings.TrimSuffix(path, ".s") + "_reg.c"
-	if err := e.emitChunkRegistration(regFileName, chunkIdx, chunkAddrs, len(resume) > 0); err != nil {
-		return err
+	writeResumeTable(w, chunkIdx, resume, e.Target.IsELF())
+	if e.Target.IsELF() {
+		w.WriteString(gnuStackNoteELF + "\n")
 	}
 
-	return writeFileIfChanged(path, buf.Bytes())
+	if emitRegC {
+		// Chunk registration function in C (for dispatch table)
+		regFileName := strings.TrimSuffix(path, ".s") + "_reg.c"
+		if err := e.emitChunkRegistration(regFileName, chunkIdx, chunkAddrs, len(resume) > 0); err != nil {
+			return false, err
+		}
+	}
+
+	return len(resume) > 0, writeFileIfChanged(path, buf.Bytes())
 }
 
 // resumePoint is an exception landing pad at guest address guest, a block of the recompiled
@@ -592,17 +732,27 @@ type resumePoint struct{ guest, fn uint64 }
 // writeResumeTable emits the chunk's resume points as the RecompResumePoint array
 // _recomp_resume_chunk_<idx> (guest address, function entry, recompiled code of the block),
 // ended by a zero entry, for recomp_register_resume_points. Nothing when there are none.
-func writeResumeTable(w *bytes.Buffer, chunkIdx int, points []resumePoint) {
+func writeResumeTable(w *bytes.Buffer, chunkIdx int, points []resumePoint, isELF bool) {
 	if len(points) == 0 {
 		return
 	}
 	var gbuf, fbuf [16]byte
 	idx := strconv.Itoa(chunkIdx)
-	w.WriteString(".section __DATA,__const\n.p2align 3\n.globl _recomp_resume_chunk_")
-	w.WriteString(idx)
-	w.WriteString("\n_recomp_resume_chunk_")
-	w.WriteString(idx)
-	w.WriteString(":\n")
+	if isELF {
+		w.WriteString(relroSectionELF + "\n.p2align 3\n.globl recomp_resume_chunk_")
+		w.WriteString(idx)
+		w.WriteString("\n.type recomp_resume_chunk_")
+		w.WriteString(idx)
+		w.WriteString(", @object\nrecomp_resume_chunk_")
+		w.WriteString(idx)
+		w.WriteString(":\n")
+	} else {
+		w.WriteString(".section __DATA,__const\n.p2align 3\n.globl _recomp_resume_chunk_")
+		w.WriteString(idx)
+		w.WriteString("\n_recomp_resume_chunk_")
+		w.WriteString(idx)
+		w.WriteString(":\n")
+	}
 	for _, p := range points {
 		guest := strconv.AppendUint(gbuf[:0], p.guest, 16)
 		fn := strconv.AppendUint(fbuf[:0], p.fn, 16)

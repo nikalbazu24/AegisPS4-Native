@@ -1,0 +1,144 @@
+name: Build AegisPS4-Native Android APK & Verify ARM64 AOT
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-arm64-aot-e2e:
+    name: Go Tests + End-to-End PS4→ARM64 ELF Execution (qemu-aarch64)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout AegisPS4-Native
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+
+      - name: Install ARM64 cross-toolchain and qemu-user
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-user cmake
+
+      - name: Run Go Lifter & Android ELF Emitter Tests
+        run: |
+          go test -mod=vendor ./pkg/lifter ./pkg/emitter -run 'TestEmitAndroidAllEmitsPureElfPicAssembly|TestNoX18'
+
+      - name: Recompile PS4 hello_world.elf → ARM64 libps4_game.so
+        run: |
+          go run -mod=vendor ./cmd/ps4-recomp build --target android-arm64 -o /tmp/e2e_hello ./hello_world.elf
+          file /tmp/e2e_hello/libps4_game.so
+          if aarch64-linux-gnu-readelf -d /tmp/e2e_hello/libps4_game.so | grep -q TEXTREL; then
+            echo "ERROR: TEXTREL detected in libps4_game.so!" >&2
+            exit 1
+          fi
+
+      - name: Build ARM64 Runtime & Execute Recompiled PS4 Binary under qemu-aarch64
+        run: |
+          cmake -S android/runtime -B /tmp/e2e_rt \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
+          cmake --build /tmp/e2e_rt -j"$(nproc)"
+          set +e
+          timeout 8s qemu-aarch64 -cpu max -L /usr/aarch64-linux-gnu /tmp/e2e_rt/aegis-run /tmp/e2e_hello > /tmp/e2e_out.txt 2>&1
+          set -e
+          cat /tmp/e2e_out.txt
+          grep -q "main: Hello world! Waiting 2 seconds!" /tmp/e2e_out.txt
+          grep -q "main: Done. Infinitely looping..." /tmp/e2e_out.txt
+
+  build-android-apk:
+    name: Build Self-Contained On-Device Android APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    needs: verify-arm64-aot-e2e
+
+    steps:
+      - name: Checkout AegisPS4-Native
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Locate Android NDK
+        id: ndk
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z "$NDK_DIR" ]]; then
+            NDK_DIR="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ndk_version=$(basename "$NDK_DIR")" >> "$GITHUB_OUTPUT"
+          echo "Using NDK: $NDK_DIR"
+
+      - name: Build On-Device Go Recompiler (libaegis_recompiler.so for android/arm64)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -mod=vendor -ldflags="-s -w" \
+            -o android/app/src/main/jniLibs/arm64-v8a/libaegis_recompiler.so \
+            ./cmd/ps4-recomp
+          file android/app/src/main/jniLibs/arm64-v8a/libaegis_recompiler.so
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libaegis_recompiler.so
+
+      - name: Cache On-Device Android ARM64 Assembler & Linker (GNU gas + ld)
+        id: cache-binutils
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/src/main/jniLibs/arm64-v8a/libaegis_as.so
+            android/app/src/main/jniLibs/arm64-v8a/libaegis_ld.so
+          key: android-arm64-binutils-2.43.1-${{ steps.ndk.outputs.ndk_version }}
+
+      - name: Cross-Compile Android ARM64 GNU as + ld (on cache miss)
+        if: steps.cache-binutils.outputs.cache-hit != 'true'
+        run: |
+          chmod +x scripts/build-android-binutils.sh
+          bash scripts/build-android-binutils.sh android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Stage Self-Test PS4 ELF into APK Assets
+        run: |
+          mkdir -p android/app/src/main/assets/samples
+          cp hello_world.elf android/app/src/main/assets/samples/hello_world.elf
+
+      - name: Run Android Kotlin Unit Tests
+        working-directory: android
+        run: |
+          gradle :core:builder:testDebugUnitTest --stacktrace
+
+      - name: Assemble AegisPS4-Native Debug APK (with NDK libaegis_ps4_runtime.so)
+        working-directory: android
+        run: |
+          gradle :app:assembleDebug --stacktrace
+          ls -lh app/build/outputs/apk/debug/*.apk
+
+      - name: Upload AegisPS4-Native Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AegisPS4-Native-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 30

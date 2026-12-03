@@ -389,6 +389,7 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
   }
 
   if (guest_mem_sz == 0) {
+#if defined(__APPLE__)
     // PS4 virtual address space:
     // System managed / flexible memory covers 0 - 32GB (0x800000000ULL).
     // User memory pools (sceKernelMemoryPoolReserve) are located in the user
@@ -400,6 +401,11 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
     // On modern 64-bit OS (macOS/Linux), demand paging ensures uncommitted
     // address space consumes zero physical RAM until pages are touched.
     guest_mem_sz = 0x20000000000ULL; // 2 TB virtual address space (2048 GB)
+#else
+    // Android ARM64 kernels commonly use 39-bit VA (512 GB total userspace), so reserve 128 GB
+    // with MAP_NORESERVE and fall back cleanly if the kernel enforces a smaller VA window.
+    guest_mem_sz = 0x2000000000ULL; // 128 GB virtual address space
+#endif
   }
 
   if (image_size > 0 && guest_mem_sz < image_size + 0x20000ULL) {
@@ -408,8 +414,26 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
 
   // HLE modules tell host pointers from guest addresses by range ([mem_base, mem_base + size)
   // vs. [0, size)), so the host mapping must lie above every guest address.
+  int mmap_flags = MAP_ANON | MAP_PRIVATE;
+#ifdef MAP_NORESERVE
+  mmap_flags |= MAP_NORESERVE;
+#endif
   uint8_t *mem = (uint8_t *)mmap((void *)(uintptr_t)guest_mem_sz, guest_mem_sz, PROT_READ | PROT_WRITE,
-                                 MAP_ANON | MAP_PRIVATE, -1, 0);
+                                 mmap_flags, -1, 0);
+#if !defined(__APPLE__)
+  if (mem == MAP_FAILED) {
+    static const size_t fallbacks[] = { 0x1000000000ULL, 0x800000000ULL, 0x200000000ULL };
+    for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); i++) {
+      if (fallbacks[i] >= guest_mem_sz || fallbacks[i] < image_size + 0x20000ULL) continue;
+      mem = (uint8_t *)mmap((void *)(uintptr_t)fallbacks[i], fallbacks[i], PROT_READ | PROT_WRITE,
+                            mmap_flags, -1, 0);
+      if (mem != MAP_FAILED) {
+        guest_mem_sz = fallbacks[i];
+        break;
+      }
+    }
+  }
+#endif
   if (mem == MAP_FAILED) {
     perror("mmap guest memory");
     free(ctx);

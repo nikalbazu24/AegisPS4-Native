@@ -846,8 +846,13 @@ static void fill_ps4_stat(struct ps4_stat *gst, const struct stat *st) {
   gst->st_size = (int64_t)st->st_size;
   gst->st_blocks = (int64_t)st->st_blocks;
   gst->st_blksize = (uint32_t)st->st_blksize;
+#if defined(__APPLE__)
   gst->st_flags = (uint32_t)st->st_flags;
   gst->st_gen = (uint32_t)st->st_gen;
+#else
+  gst->st_flags = 0;
+  gst->st_gen = 0;
+#endif
   gst->st_lspare = 0;
 }
 

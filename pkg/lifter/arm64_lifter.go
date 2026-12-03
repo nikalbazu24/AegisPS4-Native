@@ -197,6 +197,8 @@ type Arm64Lifter struct {
 	cpol carryPol
 	// noTSO turns off acquire/release for non-stack guest memory (see arm64_lifter_tso.go).
 	noTSO bool
+	// Target selects the ARM64 assembly object format (Darwin Mach-O or Android ELF).
+	Target TargetABI
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
@@ -274,10 +276,10 @@ func (l *Arm64Lifter) branchTo(fn *disasm.Function, target uint64) []string {
 		return []string{"    b " + lbl}
 	}
 	if l.IsKnownFunc(target) {
-		return []string{"    ldr x30, [sp], #16", "    b _fn_0x" + hexStr(target)}
+		return []string{"    ldr x30, [sp], #16", "    b " + l.fnSym(target)}
 	}
 	lines := loadImm64("x0", target)
-	return append(lines, "    ldr x30, [sp], #16", "    b _recomp_indirect_jump")
+	return append(lines, "    ldr x30, [sp], #16", "    b "+l.sym("recomp_indirect_jump"))
 }
 
 // FunctionPrologue is the first instruction of every recompiled function. It pushes the
@@ -319,7 +321,7 @@ func (l *Arm64Lifter) liftRet(inst disasm.Instruction, fn *disasm.Function, line
 		"    ret",
 		mismatch+":",
 		"    movz x16, #0x"+hexStr(imm16),
-		"    b _recomp_ret_mismatch")
+		"    b "+l.sym("recomp_ret_mismatch"))
 }
 
 // fallsThrough reports whether control can continue after inst at the next instruction. The
@@ -467,6 +469,7 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 	return &Arm64Lifter{
 		knownFuncs: l.knownFuncs,
 		noTSO:      l.noTSO,
+		Target:     l.Target,
 	}
 }
 
@@ -495,7 +498,7 @@ func (l *Arm64Lifter) emitUnsupported(inst disasm.Instruction, reason string) []
 	lines = append(lines, "    .balign 4")
 	lines = append(lines, skipLabel+":")
 	lines = append(lines, "    adr x2, "+strLabel)
-	lines = append(lines, "    b _recomp_unsupported_instruction")
+	lines = append(lines, "    b "+l.sym("recomp_unsupported_instruction"))
 	return lines
 }
 
@@ -1140,7 +1143,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 	case x86asm.PAUSE:
 		// The bridge stub preserves the guest registers and flags the guest keeps live while it
 		// counts consecutive pauses and may sleep briefly (PS4_SPIN_SLEEP_NS).
-		lines = append(lines, "    bl _recomp_spin_pause")
+		lines = append(lines, "    bl "+l.sym("recomp_spin_pause"))
 		return lines, nil
 
 	case x86asm.MFENCE:
@@ -1359,7 +1362,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 				lines = append(lines, fmt.Sprintf("    mov x0, %s", desc.X))
 				emitLocalJumpTable("x0")
 				lines = append(lines, "    ldr x30, [sp], #16")
-				lines = append(lines, "    b _recomp_indirect_jump")
+				lines = append(lines, "    b "+l.sym("recomp_indirect_jump"))
 				return lines, nil
 			}
 		}
@@ -1368,7 +1371,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, "    ldr x0, [x28, x16]")
 			emitLocalJumpTable("x0")
 			lines = append(lines, "    ldr x30, [sp], #16")
-			lines = append(lines, "    b _recomp_indirect_jump")
+			lines = append(lines, "    b "+l.sym("recomp_indirect_jump"))
 			return lines, nil
 		}
 		lines = append(lines, "    brk #0 // unsupported indirect jmp")
@@ -1381,10 +1384,10 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, loadImm64("x16", nextPC)...)
 			lines = append(lines, "    str x16, [x28, x26]")
 			if l.IsKnownFunc(target) {
-				lines = append(lines, fmt.Sprintf("    bl _fn_0x%x", target))
+				lines = append(lines, "    bl "+l.fnSym(target))
 			} else {
 				lines = append(lines, loadImm64("x0", target)...)
-				lines = append(lines, "    bl _recomp_indirect_call")
+				lines = append(lines, "    bl "+l.sym("recomp_indirect_call"))
 			}
 			return lines, nil
 		}
@@ -1394,7 +1397,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 				lines = append(lines, loadImm64("x16", nextPC)...)
 				lines = append(lines, "    str x16, [x28, x26]")
 				lines = append(lines, fmt.Sprintf("    mov x0, %s", desc.X))
-				lines = append(lines, "    bl _recomp_indirect_call")
+				lines = append(lines, "    bl "+l.sym("recomp_indirect_call"))
 				return lines, nil
 			}
 		}
@@ -1404,7 +1407,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, "    sub x26, x26, #8")
 			lines = append(lines, loadImm64("x16", nextPC)...)
 			lines = append(lines, "    str x16, [x28, x26]")
-			lines = append(lines, "    bl _recomp_indirect_call")
+			lines = append(lines, "    bl "+l.sym("recomp_indirect_call"))
 			return lines, nil
 		}
 		lines = append(lines, "    brk #0 // unsupported indirect call")

@@ -8,3 +8,9 @@ tools/
 libgcn_recompiler.a
 pkg/thirdparty/assets/*
 !pkg/thirdparty/assets/.gitkeep
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/samples/
+
