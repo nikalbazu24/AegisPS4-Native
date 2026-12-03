@@ -381,7 +381,7 @@ void Translator::BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst) {
                 ir.CompositeConstruct(ir.GetVectorReg<Shader::IR::U32>(vdata),
                                       ir.GetVectorReg<Shader::IR::U32>(vdata + 1)));
         } else {
-            static_assert(false, "buffer_atomic: type not supported");
+            static_assert(!sizeof(T*), "buffer_atomic: type not supported");
         }
     }();
     const IR::Value handle =
